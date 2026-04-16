@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RAW to APR Converter</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+.dropzone{border:2px dashed #94a3b8;transition:all .2s}
+.dropzone.dragover{border-color:#3b82f6;background:#eff6ff}
+.spinner{border:3px solid #e5e7eb;border-top:3px solid #3b82f6;border-radius:50%;width:20px;height:20px;animation:spin 1s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+<div class="max-w-5xl mx-auto py-8 px-4">
+<h1 class="text-3xl font-bold text-gray-800 mb-2">RAW to APR Converter</h1>
+<p class="text-gray-500 mb-6">Upload raw Excel files, process mapping, download APR outputs.</p>
+
+<!-- Config Status -->
+<div class="bg-white rounded-lg shadow p-4 mb-6">
+<h2 class="font-semibold text-gray-700 mb-2">Config Status</h2>
+<div class="flex flex-wrap gap-3 text-sm">
+{% for k, v in config_stats.items() %}
+<span class="bg-green-100 text-green-800 px-3 py-1 rounded-full">{{k}}: {{v}}</span>
+{% endfor %}
+</div>
+</div>
+
+<!-- Step 1: Upload -->
+<div class="bg-white rounded-lg shadow p-4 mb-6">
+<h2 class="font-semibold text-gray-700 mb-3">Step 1: Upload Raw Files</h2>
+<div id="dropzone" class="dropzone rounded-lg p-8 text-center cursor-pointer" onclick="document.getElementById('fileInput').click()">
+<p class="text-gray-500">Drag & drop files here or <span class="text-blue-600 underline">click to browse</span></p>
+<p class="text-xs text-gray-400 mt-1">Supports: RAW_GI, RAW_OMC, TESE, PPS, PE_Split</p>
+<input type="file" id="fileInput" multiple accept=".xlsx,.xlsm" class="hidden">
+</div>
+<div id="uploadResults" class="mt-3 space-y-1"></div>
+</div>
+
+<!-- Step 2: Select & Process -->
+<div class="bg-white rounded-lg shadow p-4 mb-6">
+<h2 class="font-semibold text-gray-700 mb-3">Step 2: Select Output Sheets & Process</h2>
+<div class="grid grid-cols-2 md:grid-cols-3 gap-2 mb-4" id="sheetChecks">
+{% for s in output_sheets %}
+<label class="flex items-center gap-2 p-2 rounded hover:bg-gray-50 cursor-pointer">
+<input type="checkbox" value="{{s}}" checked class="sheet-check rounded text-blue-600">
+<span class="text-sm">{{s}}</span>
+</label>
+{% endfor %}
+</div>
+<div class="flex gap-3">
+<button onclick="processSheets()" id="processBtn" class="bg-blue-600 text-white px-6 py-2 rounded-lg hover:bg-blue-700 font-medium">Process Selected</button>
+<button onclick="selectAll(true)" class="text-sm text-blue-600 hover:underline">Select All</button>
+<button onclick="selectAll(false)" class="text-sm text-gray-500 hover:underline">Deselect All</button>
+</div>
+<div id="processResults" class="mt-4 space-y-2"></div>
+</div>
+
+<!-- Step 3: Download -->
+<div class="bg-white rounded-lg shadow p-4 mb-6">
+<h2 class="font-semibold text-gray-700 mb-3">Step 3: Download Results</h2>
+<div id="downloadList" class="space-y-2">
+{% for f in outputs %}
+<a href="/api/download/{{f}}" class="flex items-center gap-2 p-2 rounded hover:bg-blue-50 text-blue-700">
+<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+{{f}}
+</a>
+{% endfor %}
+{% if not outputs %}<p class="text-gray-400 text-sm">No output files yet. Upload & process first.</p>{% endif %}
+</div>
+</div>
+</div>
+
+<script>
+const dz = document.getElementById('dropzone');
+const fi = document.getElementById('fileInput');
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('dragover'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('dragover'); uploadFiles(e.dataTransfer.files); });
+fi.addEventListener('change', () => uploadFiles(fi.files));
+
+async function uploadFiles(files) {
+    const fd = new FormData();
+    for (const f of files) fd.append('files', f);
+    const res = await fetch('/api/upload', { method: 'POST', body: fd });
+    const data = await res.json();
+    const div = document.getElementById('uploadResults');
+    div.innerHTML = '';
+    for (const r of data.results) {
+        const color = r.status === 'ok' ? 'green' : 'red';
+        div.innerHTML += `<div class="text-sm text-${color}-700 bg-${color}-50 px-3 py-1 rounded">${r.file} → ${r.type || 'unknown'} (${r.status})</div>`;
+    }
+}
+
+function selectAll(checked) {
+    document.querySelectorAll('.sheet-check').forEach(cb => cb.checked = checked);
+}
+
+async function processSheets() {
+    const sheets = [...document.querySelectorAll('.sheet-check:checked')].map(cb => cb.value);
+    if (!sheets.length) return alert('Please select at least one sheet.');
+    const btn = document.getElementById('processBtn');
+    const div = document.getElementById('processResults');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner mr-2"></span>Processing...';
+    div.innerHTML = '<p class="text-gray-500 text-sm">Processing, please wait...</p>';
+    try {
+        const res = await fetch('/api/process', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({sheets}) });
+        const data = await res.json();
+        div.innerHTML = '';
+        const dl = document.getElementById('downloadList');
+        dl.innerHTML = '';
+        for (const r of data.results) {
+            if (r.status === 'ok') {
+                div.innerHTML += `<div class="text-sm bg-green-50 text-green-800 p-2 rounded">✅ ${r.sheet}: ${r.raw_rows} raw → ${r.output_rows} output rows (${r.time}s)</div>`;
+                dl.innerHTML += `<a href="/api/download/${r.sheet}.xlsx" class="flex items-center gap-2 p-2 rounded hover:bg-blue-50 text-blue-700"><svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>${r.sheet}.xlsx</a>`;
+            } else {
+                div.innerHTML += `<div class="text-sm bg-red-50 text-red-800 p-2 rounded">❌ ${r.sheet}: ${r.msg}</div>`;
+            }
+        }
+    } catch(e) { div.innerHTML = `<div class="text-red-600">${e}</div>`; }
+    btn.disabled = false;
+    btn.innerHTML = 'Process Selected';
+}
+</script>
+</body>
+</html>

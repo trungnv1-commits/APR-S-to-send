@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.pyc
+
+# Build output
+dist/
+dist-ssr/
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.DS_Store
+
+# Environment
+.env
+.env.*
+*.local
+
+# Uploads & output (runtime data, not code)
+RAWtoAPR/webapp/uploads/
+RAWtoAPR/webapp/output/
+
+# Large binary files
+*.xlsm
+RAW_T3_2026/
+
+# Keys (sensitive)
+keys/
+
+# Temp
+*.tmp

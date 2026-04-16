@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.vite/
+*.local
+
+# Scratch files in scripts/ (PD221 docx extraction, ad-hoc inspectors)
+scripts/_*
