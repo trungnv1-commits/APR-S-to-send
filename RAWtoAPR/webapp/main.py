@@ -233,6 +233,14 @@ async def upload_bq_direct(request: Request):
         # Upload to BQ
         from engine.bq_uploader import upload_so330_to_bq
         result = upload_so330_to_bq(tmp_path, GCP_KEY_PATH)
+        # Auto-convert ROW → CELL after upload
+        if result.get('status') == 'ok' and result.get('batch_id'):
+            try:
+                from engine.row_to_cell import convert_rows_to_cells
+                cell_result = convert_rows_to_cells(result['batch_id'], GCP_KEY_PATH)
+                result['convert'] = cell_result
+            except Exception as conv_err:
+                result['convert'] = {'status': 'error', 'msg': str(conv_err)}
         return result
     except Exception as e:
         traceback.print_exc()

@@ -50,7 +50,7 @@ interface ParsedSumifs {
 
 const RE_SUMIFS = /^=SUMIFS\(([\s\S]+)\)(\/10\^6)?$/;
 const RE_SUM_RANGE = /^'([^']+)'!([A-Z]+)\$\d+:\2\$\d+$/;
-const RE_CRIT_RANGE = /^'([^']+)'!\$([A-Z]+)\$\d+:\$\2\$\d+$/;
+const RE_CRIT_RANGE = /^'([^']+)'!\$?([A-Z]+)\$\d+:\$?\2\$\d+$/;
 const RE_CRIT_VAL = /^\$([A-Z]+)\d+$/;
 const RE_CRIT_VAL_TRIM = /^TRIM\(\$([A-Z]+)\d+\)$/;
 

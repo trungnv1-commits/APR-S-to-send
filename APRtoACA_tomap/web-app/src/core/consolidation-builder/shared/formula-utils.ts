@@ -65,6 +65,8 @@ export function fillRowMetadata(
 
   // Col 0: I/O
   row[APR_COL.IO] = 'O';
+  // Col 1: ZBlock1_Category = ACTUAL for all ACA output rows
+  row[1] = 'ACTUAL';
   // Col 8: FNF (KR Type)
   row[APR_COL.FNF] = 'FNF';
 

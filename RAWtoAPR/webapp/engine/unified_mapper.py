@@ -226,6 +226,6 @@ class UnifiedMapper:
             "period_cfa": period_cfa if period_cfa and isinstance(period_cfa, str) else None,
             "value_usd": value_usd,
             "value_vnd": value_vnd,
-            "status": self._get_col(raw, cfg.get("col_status")) or "",
+            "status": self._get_col(raw, cfg.get("col_status")) or "Reject",
             "budget_raw": str(self._get_col(raw, cfg.get("col_budget")) or ""),
         }
