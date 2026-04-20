@@ -15,7 +15,7 @@ const path = require('path');
 const fs = require('fs');
 const XLSX = require('xlsx');
 
-const INPUT = path.resolve(__dirname, '../../Template/PD221_Skeleton_new.xlsx');
+const INPUT = path.resolve(__dirname, '../../Template/PD221_Skeleton_PRM.xlsx');
 const OUTPUT = path.resolve(__dirname, '../src/core/pd221-skeleton-data.ts');
 
 // Period cols are always null in skeleton (builder will populate).

@@ -183,6 +183,18 @@ const P_SELF_SUMIFS = /^=SUMIFS\(EC\$(\d+):EC\$(\d+),\$JW\$\d+:\$JW\$\d+,\$JW(\d
 const P_SELF_SUMIFS_MULTI = /^=SUMIFS\(EC\$(\d+):EC\$(\d+)((?:,\$[A-Z]+\$\d+:\$[A-Z]+\$\d+,\$[A-Z]+\d+)+)\)(?:\/10\^6)?$/;
 const RE_CRIT_PAIR = /\$([A-Z]+)\$\d+:\$\$\d+,\$(\d+)/g;
 
+// PRM formula patterns (rows 19105-19179) from PD221_Skeleton_PRM.xlsx
+// PL4/PL5: =IFERROR(ECa-ECb,0)
+const P_IFERROR_SUB2 = /^=IFERROR\(EC(\d+)-EC(\d+),0\)$/;
+// PL6: =IFERROR(ECa-ECb-ECc,0)
+const P_IFERROR_SUB3 = /^=IFERROR\(EC(\d+)-EC(\d+)-EC(\d+),0\)$/;
+// PL3: =IFERROR(ECrev-(ECdirect+SUM(EC$r1:EC$r2)*IFERROR(EC$r3/SUM(EC$r4:EC$r5),0)),0)
+const P_IFERROR_ALLOC = /^=IFERROR\(EC(\d+)-\(EC(\d+)\+SUM\(EC\$(\d+):EC\$(\d+)\)\*IFERROR\(EC\$(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)\),0\)$/;
+// PL7: =IFERROR(ECsrc-IFERROR(EC$r1/SUM(EC$r2:EC$r3),0)*(SUM(EC$r4:EC$r5)+SUM(EC$r6:EC$r7)),0)
+const P_IFERROR_TAX_ALLOC = /^=IFERROR\(EC(\d+)-IFERROR\(EC\$(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)\*\(SUM\(EC\$(\d+):EC\$(\d+)\)\+SUM\(EC\$(\d+):EC\$(\d+)\)\),0\)$/;
+// PL7 (new): =IFERROR(ECsrc*(1-0.17),0)  -- apply flat tax rate
+const P_IFERROR_TAX_RATE = /^=IFERROR\(EC(\d+)\*\(1-(0\.\d+)\),0\)$/;
+
 function getVal(data: OutputRow[], excelRow: number, hdr: number, p: number): number | null {
   const idx = excelRow - hdr - 1;
   if (idx < 0 || idx >= data.length) return null;
@@ -300,6 +312,50 @@ function evalParentForPeriod(
       return hasDivMillion ? s / 1e6 : s;
     }
   }
+  // PL4/PL5: =IFERROR(ECa-ECb,0)
+  if ((m = formula.match(P_IFERROR_SUB2))) {
+    const a = getVal(data, +m[1], hdr, p);
+    const b = getVal(data, +m[2], hdr, p);
+    if (a === null || b === null) return null;
+    return a - b;
+  }
+  // PL6: =IFERROR(ECa-ECb-ECc,0)
+  if ((m = formula.match(P_IFERROR_SUB3))) {
+    const a = getVal(data, +m[1], hdr, p);
+    const b = getVal(data, +m[2], hdr, p);
+    const c = getVal(data, +m[3], hdr, p);
+    if (a === null || b === null || c === null) return null;
+    return a - b - c;
+  }
+  // PL3: =IFERROR(ECrev-(ECdirect+SUM(EC$r1:EC$r2)*IFERROR(EC$r3/SUM(EC$r4:EC$r5),0)),0)
+  if ((m = formula.match(P_IFERROR_ALLOC))) {
+    const rev = getVal(data, +m[1], hdr, p);
+    const direct = getVal(data, +m[2], hdr, p);
+    const poolSum = rangeSum(data, +m[3], +m[4], hdr, p);
+    const numer = getVal(data, +m[5], hdr, p);
+    const denomSum = rangeSum(data, +m[6], +m[7], hdr, p);
+    if (rev === null || direct === null || poolSum === null || numer === null || denomSum === null) return null;
+    const ratio = denomSum === 0 ? 0 : numer / denomSum;
+    return rev - (direct + poolSum * ratio);
+  }
+  // PL7: =IFERROR(ECsrc-IFERROR(EC$r1/SUM(EC$r2:EC$r3),0)*(SUM(EC$r4:EC$r5)+SUM(EC$r6:EC$r7)),0)
+  if ((m = formula.match(P_IFERROR_TAX_ALLOC))) {
+    const src = getVal(data, +m[1], hdr, p);
+    const numer = getVal(data, +m[2], hdr, p);
+    const denomSum = rangeSum(data, +m[3], +m[4], hdr, p);
+    const sum1 = rangeSum(data, +m[5], +m[6], hdr, p);
+    const sum2 = rangeSum(data, +m[7], +m[8], hdr, p);
+    if (src === null || numer === null || denomSum === null || sum1 === null || sum2 === null) return null;
+    const ratio = denomSum === 0 ? 0 : numer / denomSum;
+    return src - ratio * (sum1 + sum2);
+  }
+  // PL7 (new): =IFERROR(ECsrc*(1-rate),0)  -- flat tax rate multiplier
+  if ((m = formula.match(P_IFERROR_TAX_RATE))) {
+    const src = getVal(data, +m[1], hdr, p);
+    const rate = parseFloat(m[2]);
+    if (src === null) return null;
+    return src * (1 - rate);
+  }
   // =ECa+ECb+ECc+...  (sum of refs, also handles single =ECa)
   if (P_SUM_REFS.test(formula)) {
     const refs: number[] = [];
@@ -392,7 +448,7 @@ export function buildPD221(
 
   for (let r = 0; r < data.length; r++) {
     const row = data[r];
-    if (row[0] !== 'SHO') continue;
+    if (row[0] !== 'SHO' && row[0] !== 'I') continue;
     const formula = row[FORMULA_COL];
     if (typeof formula !== 'string' || !formula.startsWith('=')) {
       otherCount++;
