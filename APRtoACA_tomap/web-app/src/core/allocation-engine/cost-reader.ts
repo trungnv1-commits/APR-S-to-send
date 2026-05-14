@@ -13,6 +13,11 @@ import { VENTURES, HQ_CODES } from './types';
 const KR_FIRST = APR_COL.KR1;   // 9
 const KR_LAST = APR_COL.KR8;    // 16
 const CDT1_COL = APR_COL.CDT1;  // 18
+const CDT2_COL = APR_COL.CDT2;  // 19
+const CDT3_COL = APR_COL.CDT3;  // 20
+const CDT4_COL = APR_COL.CDT4;  // 21
+const ZBLOCK2_COL = APR_COL.ALT;  // 7 — "PLA4" for cost-block rows, empty for PRM/HR mirror sections
+const HR2_COL = APR_COL.HR2;    // 42 — empty for COMP aggregate, "SAL"/"INS"/"PIT" for sub-categories
 
 /** Build period code -> col index map.
  *
@@ -23,9 +28,17 @@ const CDT1_COL = APR_COL.CDT1;  // 18
  *   - Half:      H2001 (col 248) .. H3002 (col 269) — 22 cols
  *   - Yearly:    Y20  (col 270)  .. Y30  (col 280)  — 11 cols
  */
+/** Provenance of the period column map (returned by buildPeriodColMapWithProvenance). */
+export type PeriodMapSource = 'header' | 'canonical';
+
 export function buildPeriodColMap(pd221: ConsolidationSheet): Map<string, number> {
+  return buildPeriodColMapWithProvenance(pd221).map;
+}
+
+export function buildPeriodColMapWithProvenance(
+  pd221: ConsolidationSheet,
+): { map: Map<string, number>; source: PeriodMapSource } {
   const out = new Map<string, number>();
-  // Try header rows first.
   for (const headerRow of pd221.header) {
     if (!headerRow) continue;
     for (let c = APR_COL.PERIOD_START; c <= APR_COL.PERIOD_END; c++) {
@@ -36,10 +49,10 @@ export function buildPeriodColMap(pd221: ConsolidationSheet): Map<string, number
       }
     }
   }
-  if (out.size > 0) return out;
-
-  // Fallback: canonical mapping.
-  return buildCanonicalPeriodMap();
+  if (out.size > 0) return { map: out, source: 'header' };
+  // Header has no period codes. PD221 PRM template uses this layout — fall
+  // back to canonical mapping documented in architecturepack §5.9.
+  return { map: buildCanonicalPeriodMap(), source: 'canonical' };
 }
 
 export function buildCanonicalPeriodMap(): Map<string, number> {
@@ -110,19 +123,70 @@ function matchesPath(row: OutputRow, parts: string[]): boolean {
 }
 
 /**
+ * "CDT1-leaf" check: a row is at the CDT1 aggregation level iff CDT2/3/4
+ * are all empty. PD221 stores the same metric at multiple aggregation
+ * levels (CDT0 totals, CDT1 by-entity, CDT3 by-employee, etc.) on rows
+ * sharing the same KR path; without this filter, summing matched rows
+ * double-counts (CDT1 + CDT3 sub-rows both contribute).
+ */
+function isCDT1Leaf(row: import('../../types/consolidation').OutputRow): boolean {
+  const cdt2 = String(row[CDT2_COL] ?? '').trim();
+  const cdt3 = String(row[CDT3_COL] ?? '').trim();
+  const cdt4 = String(row[CDT4_COL] ?? '').trim();
+  return cdt2 === '' && cdt3 === '' && cdt4 === '';
+}
+
+/**
+ * "Cost block section" check: row sits in the PLA4 cost-block section
+ * (col 7 / "ZBlock2" = "PLA4"). PD221 also has mirror copies of the same
+ * KR codes in HR-detail and PRM-cross-check sections (ZBlock2 empty);
+ * counting those would inflate totals 10×+ for blocks like COMP whose
+ * data is referenced from many places.
+ */
+function isCostBlockSection(row: import('../../types/consolidation').OutputRow): boolean {
+  return String(row[ZBLOCK2_COL] ?? '').trim() === 'PLA4';
+}
+
+/**
+ * "HR2-empty" check: needed for blocks like COMP whose leaf rows are
+ * broken down into HR sub-categories (SAL/INS/PIT). The HR2-empty row
+ * is the aggregate (sum of sub-cats); summing both aggregate + sub-cats
+ * would double-count.
+ */
+function isHR2Empty(row: import('../../types/consolidation').OutputRow): boolean {
+  return String(row[HR2_COL] ?? '').trim() === '';
+}
+
+export interface ReadCostBlockOptions {
+  /** Require HR2 column empty (excludes SAL/INS/PIT sub-categories under COMP). */
+  requireHR2Empty?: boolean;
+}
+
+/**
  * Read a cost block: split values by CDT1.
  * Returns { direct: per-venture, hq: sum across HQ codes }.
+ * Applies these filters (matched row dropped if any fail):
+ *   - CDT1-leaf (CDT2/CDT3/CDT4 empty)
+ *   - Cost-block section (ZBlock2 = "PLA4")
+ *   - HR2-empty (only when opts.requireHR2Empty)
+ *   - CDT1 ∈ VENTURES ∪ HQ_CODES
+ *   - period cell is a number
  */
 export function readCostBlock(
   pd221: ConsolidationSheet,
   rowIndices: number[],
   periodColIdx: number,
+  opts: ReadCostBlockOptions = {},
 ): CostBlockReading {
   const direct: HCPerVenture = { TER: 0, AST: 0, SMI: 0, VIS: 0 };
   let hq = 0;
   for (const r of rowIndices) {
-    const cdt1 = String(pd221.data[r][CDT1_COL] ?? '').trim();
-    const v = pd221.data[r][periodColIdx];
+    const row = pd221.data[r];
+    if (!isCDT1Leaf(row)) continue;
+    if (!isCostBlockSection(row)) continue;
+    if (opts.requireHR2Empty && !isHR2Empty(row)) continue;
+    const cdt1 = String(row[CDT1_COL] ?? '').trim();
+    const v = row[periodColIdx];
     if (typeof v !== 'number') continue;
     if (VENTURES.includes(cdt1 as VentureCode)) {
       direct[cdt1 as VentureCode] += v;
@@ -130,11 +194,12 @@ export function readCostBlock(
       hq += v;
     }
   }
-  void KR_LAST;  // referenced for clarity
+  void KR_LAST;
   return { direct, hq };
 }
 
-/** Read GI venture-direct (no HQ pool — GI is venture revenue). */
+/** Read GI venture-direct (no HQ pool — GI is venture revenue).
+ *  CDT1-leaf + cost-block section only. */
 export function readGI(
   pd221: ConsolidationSheet,
   rowIndices: number[],
@@ -142,13 +207,19 @@ export function readGI(
 ): HCPerVenture {
   const direct: HCPerVenture = { TER: 0, AST: 0, SMI: 0, VIS: 0 };
   for (const r of rowIndices) {
-    const cdt1 = String(pd221.data[r][CDT1_COL] ?? '').trim();
+    const row = pd221.data[r];
+    if (!isCDT1Leaf(row)) continue;
+    if (!isCostBlockSection(row)) continue;
+    const cdt1 = String(row[CDT1_COL] ?? '').trim();
     if (!VENTURES.includes(cdt1 as VentureCode)) continue;
-    const v = pd221.data[r][periodColIdx];
+    const v = row[periodColIdx];
     if (typeof v === 'number') direct[cdt1 as VentureCode] += v;
   }
   return direct;
 }
+
+/** Exported so audit-exporter can apply the same filter when listing source rows. */
+export { isCDT1Leaf, isCostBlockSection, isHR2Empty };
 
 /** Sanity check: does rowHint range contain at least 4 venture rows? */
 export function verifyRowHint(

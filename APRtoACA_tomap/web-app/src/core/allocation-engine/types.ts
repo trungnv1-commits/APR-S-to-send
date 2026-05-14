@@ -38,6 +38,11 @@ export interface CostBlockSpec {
   krParts: string[];     // Exact KR1..KRn match (empty KR{n+1} required)
   rowHint: [number, number];  // Excel row range for sanity check (1-indexed)
   defaultDriver: DriverType;
+  /** Require HR2 column empty. Set for blocks like COMP whose data is
+   *  further broken down by HR2 (SAL/INS/PIT) in adjacent rows — the
+   *  aggregate row has HR2 empty, sub-cats have HR2 filled, summing both
+   *  would double-count. */
+  requireHR2Empty?: boolean;
 }
 
 /** Result of reading a cost block at a specific period */
@@ -56,6 +61,39 @@ export interface VentureWaterfall {
   PL5: HCPerVenture;
   PL6: HCPerVenture;
   PL7: HCPerVenture;
+}
+
+/** One step in the audit trace (each cost block applied at one PL level). */
+export interface WaterfallStep {
+  /** Which PL level this step contributes to. Sub-steps use 'PL{n}-*' tags. */
+  level: 'PL2' | 'PL3' | 'PL4' |
+         'PL5-COMP' | 'PL5-COS_OPS_OTH' | 'PL5' |
+         'PL6-DIRECT' | 'PL6-OMC_HQ' | 'PL6' |
+         'PL7-AVHR_HQ' | 'PL7-RNT_HQ' | 'PL7-GAC_other_HQ' | 'PL7-CPX_HQ' | 'PL7';
+  costBlock: string;
+  driver: DriverType | 'composite';
+  direct: HCPerVenture;
+  hqPool: number;
+  share: ShareByVenture | null;
+  hqAllocated: HCPerVenture;
+  /** True for PNL/TT drivers where HQ pool is intentionally NOT redistributed. */
+  hqDropped: boolean;
+  note: string;
+}
+
+/** Full audit trace for a single period. */
+export interface VentureWaterfallTrace {
+  period: string;
+  GI: HCPerVenture;
+  drivers: {
+    HC: HCPerVenture | null;
+    PBC: ShareByVenture | null;
+    PBR: ShareByVenture | null;
+    PBIS: ShareByVenture | null;
+    PBCP: ShareByVenture | null;
+  };
+  steps: WaterfallStep[];
+  finalPL: Record<'PL2' | 'PL3' | 'PL4' | 'PL5' | 'PL6' | 'PL7', HCPerVenture>;
 }
 
 export type PLLevel = 'PL2' | 'PL3' | 'PL4' | 'PL5' | 'PL6' | 'PL7';
@@ -92,6 +130,8 @@ export interface AllocationResult {
     periodsComputed: number;
     degradedPeriods: string[];  // periods where HC missing -> PL7=PL6
   };
+  /** Per-period audit traces (only present when engine was asked to build them). */
+  traces?: VentureWaterfallTrace[];
 }
 
 /** A single output row matching PD221's 287-col schema */

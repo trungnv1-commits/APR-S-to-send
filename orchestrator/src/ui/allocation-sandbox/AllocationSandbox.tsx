@@ -10,9 +10,10 @@ import { useState, useCallback, useMemo } from 'react';
 import { Activity, ArrowLeft, Upload, Play, AlertCircle, CheckCircle, Download } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
-import { buildAllocationSection } from '@pipeline2/core/allocation-engine';
+import { buildAllocationSection, buildAuditWorkbook } from '@pipeline2/core/allocation-engine';
 import type { AllocationResult } from '@pipeline2/core/allocation-engine';
 import { buildPeriodColMap } from '@pipeline2/core/allocation-engine/cost-reader';
+import type { ConsolidationSheet } from '@pipeline2/types/consolidation';
 import { parseWorkbookToPD221 } from './parse-pd221';
 
 const VENTURES = ['TER', 'AST', 'SMI', 'VIS'] as const;
@@ -27,7 +28,9 @@ export function AllocationSandbox() {
   const [result, setResult] = useState<AllocationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [periodMap, setPeriodMap] = useState<Map<string, number> | null>(null);
-  const [selectedPeriod, setSelectedPeriod] = useState<string>('M2501');
+  const [selectedPeriod, setSelectedPeriod] = useState<string>('M2601');
+  // Cache the parsed PD221 sheet so audit export doesn't have to reparse the upload.
+  const [pd221Cache, setPD221Cache] = useState<ConsolidationSheet | null>(null);
 
   const periodOptions = useMemo(() => {
     if (!periodMap) return [];
@@ -45,6 +48,7 @@ export function AllocationSandbox() {
       const driverBuf = driverFile ? await driverFile.arrayBuffer() : null;
       const r = buildAllocationSection(pd221, { driverFile: driverBuf });
       setResult(r);
+      setPD221Cache(pd221);
       setPeriodMap(buildPeriodColMap(pd221));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -52,6 +56,24 @@ export function AllocationSandbox() {
       setRunning(false);
     }
   }, [pd221File, driverFile]);
+
+  const handleDownloadAudit = useCallback(() => {
+    if (!result || !pd221Cache) return;
+    try {
+      const buf = buildAuditWorkbook(result, pd221Cache, selectedPeriod);
+      const blob = new Blob([buf], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Allocation_Audit_${selectedPeriod}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [result, pd221Cache, selectedPeriod]);
 
   const handleDownload = useCallback(() => {
     if (!result) return;
@@ -170,6 +192,7 @@ export function AllocationSandbox() {
               selectedPeriod={selectedPeriod}
               onSelectPeriod={setSelectedPeriod}
               onDownload={handleDownload}
+              onDownloadAudit={handleDownloadAudit}
             />
           </>
         )}
@@ -306,9 +329,10 @@ interface ResultsTableProps {
   selectedPeriod: string;
   onSelectPeriod: (p: string) => void;
   onDownload: () => void;
+  onDownloadAudit: () => void;
 }
 
-function ResultsTable({ result, periodMap, periodOptions, selectedPeriod, onSelectPeriod, onDownload }: ResultsTableProps) {
+function ResultsTable({ result, periodMap, periodOptions, selectedPeriod, onSelectPeriod, onDownload, onDownloadAudit }: ResultsTableProps) {
   const colIdx = periodMap?.get(selectedPeriod);
   const valueOf = (rowIdx: number): number | null => {
     if (colIdx == null) return null;
@@ -333,13 +357,23 @@ function ResultsTable({ result, periodMap, periodOptions, selectedPeriod, onSele
             {periodOptions.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
         </div>
-        <button
-          onClick={onDownload}
-          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs hover:bg-slate-50"
-        >
-          <Download className="h-3.5 w-3.5" />
-          Export full PL_Summary.xlsx
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onDownloadAudit}
+            className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+            title={`Detailed 4-sheet audit workbook for ${selectedPeriod} with Excel formulas, KR codes, source PD221 row numbers`}
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Audit ({selectedPeriod})
+          </button>
+          <button
+            onClick={onDownload}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export full PL_Summary.xlsx
+          </button>
+        </div>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">

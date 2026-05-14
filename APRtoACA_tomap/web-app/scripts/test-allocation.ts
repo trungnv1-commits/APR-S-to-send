@@ -18,7 +18,8 @@ import {
   PD221_SKELETON,
 } from '../src/core/pd221-skeleton-data';
 import type { ConsolidationSheet, OutputRow } from '../src/types/consolidation';
-import { buildAllocationSection, COST_BLOCKS } from '../src/core/allocation-engine';
+import { buildAllocationSection, buildAuditWorkbook, COST_BLOCKS } from '../src/core/allocation-engine';
+import { writeFileSync } from 'node:fs';
 import {
   findRowsByKRPath, buildPeriodColMap,
 } from '../src/core/allocation-engine/cost-reader';
@@ -127,8 +128,19 @@ function injectMockValues(pd221: ConsolidationSheet): void {
 
 // ─── 3. Mock Driver_Allocation.xlsx buffer ───────────────────────────
 
-function buildMockDriverFile(): ArrayBuffer {
+/**
+ * Mock driver file.
+ *   - If `pbisFilled=true`, populates PBIS section with PRM-style ratios
+ *     (normalized over 4 ventures) so we can verify TESE goes through PBIS,
+ *     not PBC.
+ */
+function buildMockDriverFile(pbisFilled = false): ArrayBuffer {
   const wb = XLSX.utils.book_new();
+  // PRM NOEM ratios normalized to 4 ventures (drops SAP component):
+  // TER 23/102=0.2255, VIS 26/102=0.2549, SMI 24/102=0.2353, AST 29/102=0.2843
+  const pbis = pbisFilled
+    ? { TER: 0.2255, AST: 0.2843, SMI: 0.2353, VIS: 0.2549 }
+    : { TER: null, AST: null, SMI: null, VIS: null };
   const data: unknown[][] = [
     ['HC', 'Location', 'M2501', 'M2502'],
     ['TeraSofts', 'HN', 72, 72],
@@ -139,10 +151,10 @@ function buildMockDriverFile(): ArrayBuffer {
     [],
     [],
     ['PBIS', 'Location', 'M2501', 'M2502'],
-    ['TeraSofts', 'HN', null, null],
-    ['Astronex', 'SG', null, null],
-    ['SuperMinds', 'HN', null, null],
-    ['VisionLab', 'HN', null, null],
+    ['TeraSofts', 'HN', pbis.TER, pbis.TER],
+    ['Astronex', 'SG', pbis.AST, pbis.AST],
+    ['SuperMinds', 'HN', pbis.SMI, pbis.SMI],
+    ['VisionLab', 'HN', pbis.VIS, pbis.VIS],
     [],
     [],
     [],
@@ -246,6 +258,35 @@ function main(): void {
 
   // Meta
   check('hcSource = driver_file', result.meta.hcSource === 'driver_file');
+
+  // ── PBIS path: re-run with PBIS filled in, verify PL3 changes ───────
+  console.log('\n=== PBIS routing check ===');
+  const pd221b = reconstructPD221();
+  injectMockValues(pd221b);
+  const r2 = buildAllocationSection(pd221b, { driverFile: buildMockDriverFile(true) });
+  const teseTerPBC = pl2[0][m2501] as number - (result.rows[4][m2501] as number);
+  const teseTerPBIS = pl2[0][m2501] as number - (r2.rows[4][m2501] as number);
+  console.log(`  TESE applied to TER via PBC : ${teseTerPBC.toFixed(2)} (HC 72/224 = 32.1%)`);
+  console.log(`  TESE applied to TER via PBIS: ${teseTerPBIS.toFixed(2)} (PRM 23/102 = 22.6%)`);
+  // 1206 HQ pool × 0.2255 = 272 (PBIS) vs 1206 × 0.321 = 387 (PBC)
+  check('PBIS routing changes TESE allocation', !approxEq(teseTerPBC, teseTerPBIS, 5));
+  check('PBIS path applies 22.55% to TER (≈ 272)',
+        approxEq(teseTerPBIS, 1206 * 0.2255, 5),
+        `got ${teseTerPBIS.toFixed(2)}`);
+
+  // ── Audit workbook smoke test ───────────────────────────────────────
+  console.log('\n=== Audit workbook export ===');
+  try {
+    const auditBuf = buildAuditWorkbook(r2, pd221b, 'M2501');
+    const outPath = './audit-test-M2501.xlsx';
+    writeFileSync(outPath, Buffer.from(auditBuf));
+    console.log(`  ✓ Audit workbook written to ${outPath} (${auditBuf.byteLength} bytes)`);
+    check('Audit workbook non-empty', auditBuf.byteLength > 1000);
+    check('Audit traces exist in result', (r2.traces?.length ?? 0) > 0);
+  } catch (err) {
+    console.log(`  ✗ Audit export failed: ${err instanceof Error ? err.message : err}`);
+    fail++;
+  }
 
   console.log(`\n=== Result: ${pass} passed, ${fail} failed ===`);
   process.exit(fail === 0 ? 0 : 1);
