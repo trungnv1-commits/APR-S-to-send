@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { Activity, RotateCcw, Circle } from 'lucide-react';
 import { usePipeline } from './orchestration/use-pipeline';
 import { getConfigStatus } from './api/pipeline1-client';
-import { RawFileUpload } from './ui/components/RawFileUpload';
+import { RawFileUpload, isDriverAllocationFile } from './ui/components/RawFileUpload';
 import { OutputSheetSelector } from './ui/components/OutputSheetSelector';
 import { ProcessingPanel } from './ui/components/ProcessingPanel';
 import { ResultsPanel } from './ui/components/ResultsPanel';
@@ -73,7 +73,10 @@ function PipelineApp() {
   const handleStart = useCallback((sheets: string[]) => {
     if (rawFiles.length === 0) return;
     setSelectedSheets(sheets);
-    runFullPipeline(rawFiles, sheets);
+    // Split: Driver_Allocation.xlsx goes to allocation engine; rest goes to RAW pipeline.
+    const driverFile = rawFiles.find(f => isDriverAllocationFile(f.name)) ?? null;
+    const rawOnly = rawFiles.filter(f => !isDriverAllocationFile(f.name));
+    runFullPipeline(rawOnly, sheets, driverFile);
   }, [rawFiles, runFullPipeline]);
 
   const phase = progress.phase;

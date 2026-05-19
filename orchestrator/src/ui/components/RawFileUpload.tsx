@@ -6,6 +6,11 @@ const EXPECTED_TYPES = [
   'GI', 'OMC', 'TESE', 'PPS', 'PE_Split', 'PM_Unpivot', 'HR_Data', 'APR-SEC',
 ];
 
+export function isDriverAllocationFile(name: string): boolean {
+  const n = name.toLowerCase();
+  return n.includes('driver_allocation') || n.includes('driver-allocation');
+}
+
 function detectType(name: string): string | null {
   const n = name.toLowerCase();
   if (n.includes('gi') && n.includes('raw')) return 'GI';
@@ -17,6 +22,7 @@ function detectType(name: string): string | null {
   if (n.includes('pi_unpivot')) return 'PI_Unpivot';
   if (n.includes('hr_data') || n.includes('hr-data')) return 'HR_Data';
   if (n.includes('apr-sec') || n.includes('apr_sec')) return 'APR-SEC';
+  if (isDriverAllocationFile(name)) return 'DRIVER';
   return null;
 }
 
