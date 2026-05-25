@@ -18,17 +18,31 @@ EXTRACT_DIR = Path(__file__).parent.parent / "uploads" / "_extracted"
 
 
 def _extract_sheets(src_xlsm: str, sheet_names: list) -> dict:
-    """Extract needed sheets from large .xlsm to small .xlsx (values only, cached)."""
+    """Extract needed sheets from large .xlsm to small .xlsx (values only, cached).
+
+    Cache is only reused when the cached .xlsx is newer than the source .xlsm.
+    If the user uploads a fresher .xlsm, mtime check forces re-extraction so the
+    pipeline never silently reads stale data (HR-pipeline bug observed when
+    cached extract was 5 days older than the uploaded source).
+    """
     EXTRACT_DIR.mkdir(parents=True, exist_ok=True)
     src_name = Path(src_xlsm).stem
+    src_mtime = Path(src_xlsm).stat().st_mtime
     results = {}
     needed = []
     for sn in sheet_names:
         dest = EXTRACT_DIR / f"{src_name}__{sn}.xlsx"
-        if dest.exists() and dest.stat().st_size > 1000:
+        cache_fresh = (
+            dest.exists()
+            and dest.stat().st_size > 1000
+            and dest.stat().st_mtime >= src_mtime
+        )
+        if cache_fresh:
             results[sn] = str(dest)
             print(f"    [cache] {sn} -> {dest.name} ({dest.stat().st_size // 1024}KB)")
         else:
+            if dest.exists():
+                print(f"    [stale] {sn} cache ({dest.stat().st_mtime:.0f}) older than source ({src_mtime:.0f}) — re-extracting")
             needed.append(sn)
     if not needed:
         return results

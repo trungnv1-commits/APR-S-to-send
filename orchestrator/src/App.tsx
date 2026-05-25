@@ -2,10 +2,21 @@ import { useState, useCallback, useEffect } from 'react';
 import { Activity, RotateCcw, Circle } from 'lucide-react';
 import { usePipeline } from './orchestration/use-pipeline';
 import { getConfigStatus } from './api/pipeline1-client';
-import { RawFileUpload } from './ui/components/RawFileUpload';
+import { RawFileUpload, isDriverAllocationFile } from './ui/components/RawFileUpload';
 import { OutputSheetSelector } from './ui/components/OutputSheetSelector';
 import { ProcessingPanel } from './ui/components/ProcessingPanel';
 import { ResultsPanel } from './ui/components/ResultsPanel';
+import { AllocationSandbox } from './ui/allocation-sandbox/AllocationSandbox';
+
+function useHashRoute(): string {
+  const [hash, setHash] = useState<string>(typeof window !== 'undefined' ? window.location.hash : '');
+  useEffect(() => {
+    const handler = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', handler);
+    return () => window.removeEventListener('hashchange', handler);
+  }, []);
+  return hash;
+}
 
 interface ConfigStats {
   CDT1: number; CDT2: number; PT1: number;
@@ -26,6 +37,14 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 function App() {
+  const hash = useHashRoute();
+  if (hash === '#allocation') {
+    return <AllocationSandbox />;
+  }
+  return <PipelineApp />;
+}
+
+function PipelineApp() {
   const {
     progress, uploadResults, processResults,
     acaSheets, validation, error,
@@ -54,7 +73,10 @@ function App() {
   const handleStart = useCallback((sheets: string[]) => {
     if (rawFiles.length === 0) return;
     setSelectedSheets(sheets);
-    runFullPipeline(rawFiles, sheets);
+    // Split: Driver_Allocation.xlsx goes to allocation engine; rest goes to RAW pipeline.
+    const driverFile = rawFiles.find(f => isDriverAllocationFile(f.name)) ?? null;
+    const rawOnly = rawFiles.filter(f => !isDriverAllocationFile(f.name));
+    runFullPipeline(rawOnly, sheets, driverFile);
   }, [rawFiles, runFullPipeline]);
 
   const phase = progress.phase;
@@ -76,6 +98,13 @@ function App() {
             </div>
           </div>
           <div className="flex items-center gap-4">
+            <a
+              href="#allocation"
+              className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+              title="Standalone allocation engine sandbox (PR1)"
+            >
+              Allocation Engine ↗
+            </a>
             <div className="flex items-center gap-2">
               <Circle
                 className={'h-2 w-2 fill-current ' + (backendOnline ? 'text-emerald-500' : 'text-rose-500')}

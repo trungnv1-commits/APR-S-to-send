@@ -184,16 +184,23 @@ const P_SELF_SUMIFS_MULTI = /^=SUMIFS\(EC\$(\d+):EC\$(\d+)((?:,\$[A-Z]+\$\d+:\$[
 const RE_CRIT_PAIR = /\$([A-Z]+)\$\d+:\$\$\d+,\$(\d+)/g;
 
 // PRM formula patterns (rows 19105-19179) from PD221_Skeleton_PRM.xlsx
-// PL4/PL5: =IFERROR(ECa-ECb,0)
-const P_IFERROR_SUB2 = /^=IFERROR\(EC(\d+)-EC(\d+),0\)$/;
-// PL6: =IFERROR(ECa-ECb-ECc,0)
-const P_IFERROR_SUB3 = /^=IFERROR\(EC(\d+)-EC(\d+)-EC(\d+),0\)$/;
+// PL4/PL5/PL6: =IFERROR(ECa-ECb-ECc-...-ECn,0)  — anchor minus N deductions (N>=1)
+const P_IFERROR_SUB_N = /^=IFERROR\(EC(\d+)((?:-EC\d+)+),0\)$/;
 // PL3: =IFERROR(ECrev-(ECdirect+SUM(EC$r1:EC$r2)*IFERROR(EC$r3/SUM(EC$r4:EC$r5),0)),0)
 const P_IFERROR_ALLOC = /^=IFERROR\(EC(\d+)-\(EC(\d+)\+SUM\(EC\$(\d+):EC\$(\d+)\)\*IFERROR\(EC\$(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)\),0\)$/;
 // PL7: =IFERROR(ECsrc-IFERROR(EC$r1/SUM(EC$r2:EC$r3),0)*(SUM(EC$r4:EC$r5)+SUM(EC$r6:EC$r7)),0)
 const P_IFERROR_TAX_ALLOC = /^=IFERROR\(EC(\d+)-IFERROR\(EC\$(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)\*\(SUM\(EC\$(\d+):EC\$(\d+)\)\+SUM\(EC\$(\d+):EC\$(\d+)\)\),0\)$/;
 // PL7 (new): =IFERROR(ECsrc*(1-0.17),0)  -- apply flat tax rate
 const P_IFERROR_TAX_RATE = /^=IFERROR\(EC(\d+)\*\(1-(0\.\d+)\),0\)$/;
+// Allocate headcount ratio: =IFERROR(ECa/SUM(EC$b:EC$c),0)
+const P_IFERROR_RATIO = /^=IFERROR\(EC\$?(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)$/;
+// Literal zero: =0
+const P_LITERAL_ZERO = /^=0$/;
+// PL7 multi-deduct: =IFERROR(ECrev (-IFERROR(EC$num/SUM(EC$dS:EC$dE),0)*(SUM(EC$s:EC$e)+SUM(...)+...))+ ,0)
+// Anchor + N deduction terms; each term: ratio * (sum_group_1 + sum_group_2 + ...)
+const P_IFERROR_MULTI_DEDUCT = /^=IFERROR\(EC(\d+)((?:-IFERROR\(EC\$\d+\/SUM\(EC\$\d+:EC\$\d+\),0\)\*\((?:SUM\(EC\$\d+:EC\$\d+\)\+?)+\))+),0\)$/;
+const RE_DEDUCT_TERM = /-IFERROR\(EC\$(\d+)\/SUM\(EC\$(\d+):EC\$(\d+)\),0\)\*\(((?:SUM\(EC\$\d+:EC\$\d+\)\+?)+)\)/g;
+const RE_SUM_GROUP = /SUM\(EC\$(\d+):EC\$(\d+)\)/g;
 
 function getVal(data: OutputRow[], excelRow: number, hdr: number, p: number): number | null {
   const idx = excelRow - hdr - 1;
@@ -312,20 +319,19 @@ function evalParentForPeriod(
       return hasDivMillion ? s / 1e6 : s;
     }
   }
-  // PL4/PL5: =IFERROR(ECa-ECb,0)
-  if ((m = formula.match(P_IFERROR_SUB2))) {
-    const a = getVal(data, +m[1], hdr, p);
-    const b = getVal(data, +m[2], hdr, p);
-    if (a === null || b === null) return null;
-    return a - b;
-  }
-  // PL6: =IFERROR(ECa-ECb-ECc,0)
-  if ((m = formula.match(P_IFERROR_SUB3))) {
-    const a = getVal(data, +m[1], hdr, p);
-    const b = getVal(data, +m[2], hdr, p);
-    const c = getVal(data, +m[3], hdr, p);
-    if (a === null || b === null || c === null) return null;
-    return a - b - c;
+  // PL4/PL5/PL6: =IFERROR(ECa-ECb-ECc-...-ECn,0)  — anchor minus N deductions
+  if ((m = formula.match(P_IFERROR_SUB_N))) {
+    const anchor = getVal(data, +m[1], hdr, p);
+    if (anchor === null) return null;
+    let result = anchor;
+    const re = /-EC(\d+)/g;
+    let dm: RegExpExecArray | null;
+    while ((dm = re.exec(m[2])) !== null) {
+      const d = getVal(data, +dm[1], hdr, p);
+      if (d === null) return null;
+      result -= d;
+    }
+    return result;
   }
   // PL3: =IFERROR(ECrev-(ECdirect+SUM(EC$r1:EC$r2)*IFERROR(EC$r3/SUM(EC$r4:EC$r5),0)),0)
   if ((m = formula.match(P_IFERROR_ALLOC))) {
@@ -355,6 +361,44 @@ function evalParentForPeriod(
     const rate = parseFloat(m[2]);
     if (src === null) return null;
     return src * (1 - rate);
+  }
+  // Allocate headcount ratio: =IFERROR(ECa/SUM(EC$b:EC$c),0)
+  if ((m = formula.match(P_IFERROR_RATIO))) {
+    const num = getVal(data, +m[1], hdr, p);
+    const den = rangeSum(data, +m[2], +m[3], hdr, p);
+    if (num === null || den === null) return null;
+    return den === 0 ? 0 : num / den;
+  }
+  // Literal zero
+  if (P_LITERAL_ZERO.test(formula)) {
+    return 0;
+  }
+  // PL7 multi-deduct: anchor - sum_i(ratio_i * sum_group_i)
+  if ((m = formula.match(P_IFERROR_MULTI_DEDUCT))) {
+    const anchor = getVal(data, +m[1], hdr, p);
+    if (anchor === null) return null;
+    let result = anchor;
+    const termsStr = m[2];
+    const termRe = new RegExp(RE_DEDUCT_TERM.source, "g");
+    let tm: RegExpExecArray | null;
+    while ((tm = termRe.exec(termsStr)) !== null) {
+      const numerRow = +tm[1], denStart = +tm[2], denEnd = +tm[3];
+      const sumsStr = tm[4];
+      const num = getVal(data, numerRow, hdr, p);
+      const den = rangeSum(data, denStart, denEnd, hdr, p);
+      if (num === null || den === null) return null;
+      const ratio = den === 0 ? 0 : num / den;
+      let sumsTotal = 0;
+      const sumRe = new RegExp(RE_SUM_GROUP.source, "g");
+      let sm: RegExpExecArray | null;
+      while ((sm = sumRe.exec(sumsStr)) !== null) {
+        const s = rangeSum(data, +sm[1], +sm[2], hdr, p);
+        if (s === null) return null;
+        sumsTotal += s;
+      }
+      result -= ratio * sumsTotal;
+    }
+    return result;
   }
   // =ECa+ECb+ECc+...  (sum of refs, also handles single =ECa)
   if (P_SUM_REFS.test(formula)) {

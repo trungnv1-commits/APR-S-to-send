@@ -14,8 +14,12 @@ import { buildAllConsolidations } from '@pipeline2/core/consolidation-builder';
 import { buildPD221 } from '@pipeline2/core/consolidation-builder/pd221-pla4';
 import { buildSO330 } from '@pipeline2/core/so330-builder';
 import { validateAllSheets } from '@pipeline2/core/validation-engine';
+import { buildAllocationSection } from '@pipeline2/core/allocation-engine';
+import { applyAllocationToPD221 } from '@pipeline2/core/allocation-engine/output-builder';
+import { buildPeriodColMap } from '@pipeline2/core/allocation-engine/cost-reader';
 import type { ConsolidationSheet } from '@pipeline2/types/consolidation';
 import type { ValidationReport } from '@pipeline2/types/validation';
+import type { AllocationResult } from '@pipeline2/core/allocation-engine';
 
 const ALL_OUTPUT_SHEETS = [
   'APR4120-GI-PLA', 'APR4120-OMC-PLA', 'APR4120-OMC-CFA',
@@ -33,9 +37,10 @@ export function usePipeline() {
   const [processResults, setProcessResults] = useState<ProcessResult[]>([]);
   const [acaSheets, setAcaSheets] = useState<ConsolidationSheet[]>([]);
   const [validation, setValidation] = useState<ValidationReport | null>(null);
+  const [allocation, setAllocation] = useState<AllocationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const runFullPipeline = useCallback(async (rawFiles: File[], selectedSheets?: string[]) => {
+  const runFullPipeline = useCallback(async (rawFiles: File[], selectedSheets?: string[], driverAllocFile?: File | null) => {
     try {
       setError(null);
 
@@ -107,17 +112,38 @@ export function usePipeline() {
       });
 
       // Build PD221
-      setProgress({ phase: 'processing-aca', message: 'Building PD221...', overallPercent: 88 });
+      setProgress({ phase: 'processing-aca', message: 'Building PD221...', overallPercent: 85 });
       const pd221 = buildPD221(aprFileMap, (cur, tot) => {
         setProgress({
           phase: 'processing-aca',
           message: `PD221 (${cur}/${tot} leaf SUMIFS)`,
-          overallPercent: 88 + Math.round((cur / tot) * 3),
+          overallPercent: 85 + Math.round((cur / tot) * 3),
         });
       });
       result.push(pd221);
 
-      // Build SO-330
+      // Run allocation engine + fill PRM-PL2..PL7 leaves in PD221
+      setProgress({ phase: 'processing-aca', message: 'Running allocation engine...', overallPercent: 89 });
+      const pprNoem = aprFileMap.get('PPR-NOEM') ?? null;
+      const driverBuf = driverAllocFile ? await driverAllocFile.arrayBuffer() : null;
+      const allocResult = buildAllocationSection(pd221, { pprNoem, driverFile: driverBuf });
+      const periodColMap = buildPeriodColMap(pd221);
+      const fillStats = applyAllocationToPD221(
+        pd221,
+        allocResult.traces?.map(t => ({
+          period: t.period,
+          GI: t.GI, PL2: t.finalPL.PL2, PL3: t.finalPL.PL3, PL4: t.finalPL.PL4,
+          PL5: t.finalPL.PL5, PL6: t.finalPL.PL6, PL7: t.finalPL.PL7,
+        })) ?? [],
+        periodColMap,
+      );
+      console.log(`[allocation] filled ${fillStats.periodsFilled} period cells across ${fillStats.rowsFilled} PRM-PL rows`);
+      if (fillStats.missingCdt1.length > 0) {
+        console.warn('[allocation] Missing CDT1 mappings:', fillStats.missingCdt1);
+      }
+      setAllocation(allocResult);
+
+      // Build SO-330 (now includes allocation values via PD221 mutation above)
       setProgress({ phase: 'processing-aca', message: 'Building SO-330...', overallPercent: 92 });
       const so330 = buildSO330(result);
       result.push(so330);
@@ -145,6 +171,7 @@ export function usePipeline() {
     setProcessResults([]);
     setAcaSheets([]);
     setValidation(null);
+    setAllocation(null);
     setError(null);
   }, []);
 
@@ -154,6 +181,7 @@ export function usePipeline() {
     processResults,
     acaSheets,
     validation,
+    allocation,
     error,
     runFullPipeline,
     reset,
