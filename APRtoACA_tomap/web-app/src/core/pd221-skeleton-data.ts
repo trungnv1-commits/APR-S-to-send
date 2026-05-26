@@ -1,7 +1,7 @@
 /**
  * AUTO-GENERATED - DO NOT EDIT MANUALLY.
  * Source: Template/PD221_Skeleton.xlsx
- * Generated: 2026-05-18T07:32:13.324Z
+ * Generated: 2026-05-26T09:57:10.490Z
  * Script: scripts/build-pd221-skeleton.cjs
  *
  * Each row is stored as an array of [col_index, value] tuples for cells
