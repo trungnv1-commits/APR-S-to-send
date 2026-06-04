@@ -16,7 +16,7 @@ import { APR_COL } from '../../types/apr';
 import type {
   AllocationOutputRow, VentureCode, PLLevel, VentureWaterfall,
 } from './types';
-import { VENTURES, PL_LEVELS } from './types';
+import { VENTURES, PL_LEVELS, HQ_CODES } from './types';
 
 /** Mapping PL level → KRCodeFull value used by the PD221_Skeleton_PRM template. */
 const PL_TO_SKELETON_KRCF: Record<PLLevel, string> = {
@@ -98,7 +98,9 @@ const KRCF_COL = 282;                  // JW (1-idx 283)
 
 interface PLRowMap {
   level: PLLevel;
-  byCdt1: Map<string, number>;
+  byCdt1: Map<string, number>;   // venture CDT1 (TER/AST/SMI/VIS) -> row index
+  hqRows: number[];              // SAP/HQ1/HQ2/MGM row indices
+  aggRows: number[];             // aggregate/total rows (empty CDT1 = CDT0)
 }
 
 function locatePLRows(pd221: ConsolidationSheet): PLRowMap[] {
@@ -106,27 +108,36 @@ function locatePLRows(pd221: ConsolidationSheet): PLRowMap[] {
   for (const level of PL_LEVELS) {
     const targetKRCF = PL_TO_SKELETON_KRCF[level];
     const byCdt1 = new Map<string, number>();
+    const hqRows: number[] = [];
+    const aggRows: number[] = [];
     for (let r = 0; r < pd221.data.length; r++) {
       const row = pd221.data[r];
       if (String(row[KRCF_COL] ?? '').trim() !== targetKRCF) continue;
       const cdt1 = String(row[CDT1_COL] ?? '').trim();
-      if (!cdt1) continue;
-      byCdt1.set(cdt1, r);
+      if (!cdt1) { aggRows.push(r); continue; }           // CDT0 total row
+      if ((VENTURES as readonly string[]).includes(cdt1)) byCdt1.set(cdt1, r);
+      else if ((HQ_CODES as readonly string[]).includes(cdt1)) hqRows.push(r);
     }
-    results.push({ level, byCdt1 });
+    results.push({ level, byCdt1, hqRows, aggRows });
   }
   return results;
 }
 
 /**
- * Mutate pd221.data in place: fill the 6 PRM-PL{n} VENTURE leaf rows with
- * engine-computed values per period. ONLY 4 venture rows (TER/AST/SMI/VIS)
- * are written — HQ rows (SAP/HQ1/HQ2/MGM) are UNTOUCHED so skeleton's
- * pre-defined formulas (=0 for HQ1/HQ2/MGM, ratio formula for SAP) keep
- * evaluating natively.
+ * Mutate pd221.data in place so the PRM-PL{n} rows fully reflect the engine
+ * output. SO-330 is exported values-only (flat, for BigQuery) — Excel formulas
+ * never recompute — so EVERY cell must be written explicitly:
  *
- * Aggregate rows are also untouched — their =SUM formula recomputes when
- * Excel opens the file.
+ *   - 4 venture rows (TER/AST/SMI/VIS) ← engine finalPL[level][venture]
+ *   - HQ rows (SAP/HQ1/HQ2/MGM)        ← 0   (the waterfall fully redistributes
+ *                                            every HQ pool into the 4 ventures
+ *                                            via PBC/PBR/PBIS, so no residual
+ *                                            HQ PL remains)
+ *   - aggregate/total row (CDT0, empty CDT1) ← Σ of the 4 venture values
+ *
+ * Without writing HQ=0 and aggregate=Σventures, the flat SO-330 keeps the
+ * stale values computed by buildPD221 (legacy rate-based PRM), which is why
+ * SO-330's PL2..PL7 used to diverge from the engine audit.
  */
 export function applyAllocationToPD221(
   pd221: ConsolidationSheet,
@@ -142,7 +153,7 @@ export function applyAllocationToPD221(
   let rowsFilled = 0;
   let periodsFilled = 0;
 
-  for (const { level, byCdt1 } of plMaps) {
+  for (const { level, byCdt1, hqRows, aggRows } of plMaps) {
     for (const v of VENTURES) {
       if (!byCdt1.has(v)) missingCdt1.push({ level, cdt1: v });
     }
@@ -150,16 +161,25 @@ export function applyAllocationToPD221(
       const colIdx = periodColMap.get(wf.period);
       if (colIdx == null) continue;
       const bucket = wf[level];
-      // ONLY write venture rows. HQ rows preserved as-is so skeleton
-      // formulas (e.g. =0 literal, or =IFERROR ratio for SAP) keep
-      // their semantics. Apero waterfall design defines HQ PL_n via
-      // skeleton; engine produces only the 4 venture values.
+      // 1. Venture rows ← engine PL per venture (and accumulate the total).
+      let ventureTotal = 0;
       for (const v of VENTURES) {
         const rIdx = byCdt1.get(v);
         if (rIdx == null) continue;
         ensureCols(pd221.data[rIdx], colIdx + 1);
         pd221.data[rIdx][colIdx] = bucket[v];
+        ventureTotal += bucket[v];
         periodsFilled++;
+      }
+      // 2. HQ rows ← 0 (every HQ pool is already redistributed into ventures).
+      for (const rIdx of hqRows) {
+        ensureCols(pd221.data[rIdx], colIdx + 1);
+        pd221.data[rIdx][colIdx] = 0;
+      }
+      // 3. Aggregate/total (CDT0) row ← Σ of the 4 venture values.
+      for (const rIdx of aggRows) {
+        ensureCols(pd221.data[rIdx], colIdx + 1);
+        pd221.data[rIdx][colIdx] = ventureTotal;
       }
     }
     // Count only venture rows actually filled
